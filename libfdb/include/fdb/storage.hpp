@@ -1,0 +1,46 @@
+#pragma once
+
+#include <string>
+#include <vector>
+#include <fdb/detail/database.hpp>
+#include <fdb/detail/serializer.hpp>
+
+namespace fdb {
+
+template <typename valueType> requires serializable<valueType>
+class storage {
+public:
+    static storage create(const std::string& name) {
+        return storage(database::create(name, serializer<valueType>::typeId));
+    }
+    static storage open(const std::string& name) {
+        return storage(database::open(name, serializer<valueType>::typeId));
+    }
+
+    // Creates a new entry (or a newer version of an existing key).
+    void write(const std::string& key, const valueType& value) {
+        std::vector<byte> bytes;
+        serializer<valueType>::serialize(value, bytes);
+        db.write(key, bytes);
+    }
+
+    // Returns false if the key does not exist (`out` is left untouched).
+    [[nodiscard]] bool read(const std::string& key, valueType& out) {
+        std::vector<byte> bytes;
+        if (!db.read(key, bytes)) return false;
+        out = serializer<valueType>::deserialize(bytes);
+        return true;
+    }
+
+    // Returns false if the key does not exist.
+    bool remove(const std::string& key) { return db.remove(key); }
+
+    bool        contains(const std::string& key) const { return db.contains(key); }
+    std::size_t size() const noexcept { return db.size(); }
+
+private:
+    explicit storage(database db) : db(std::move(db)) {}
+    database db;
+};
+
+} // namespace fdb
