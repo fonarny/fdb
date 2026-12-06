@@ -1,17 +1,18 @@
-//#include <cerrno>
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <string>
-#include <algorithm>
-#include <iostream>
-#include <array>
+#include <system_error>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-#include <errno.h>
 
-#include "fdb/detail/fileHandler.hpp"
+#include <rhash.h>
+
+#include <fdb/detail/fileHandler.hpp>
 #include <fdb/detail/bytes.hpp>
 #include <fdb/detail/errors.hpp>
 
@@ -21,11 +22,17 @@ namespace fdb {
 
 namespace {
 
+// Always pass a copy of errno taken right after the failed call:
+// building the message may allocate and overwrite errno.
+[[noreturn]] void throwIo(const std::string& what, int err) {
+    throw ioError(what + ": " + std::string(strerror(err)), err);
+}
+
 struct entryPrefix {
     byte        tombstone;
-    size_t keySize;
-    size_t valueSize;
-    size_t total;   // whole entry, including prefix and crc
+    std::size_t keySize;
+    std::size_t valueSize;
+    std::size_t total;   // whole entry, including prefix and crc
 };
 
 entryPrefix parsePrefix(const byte* p) {
@@ -51,63 +58,85 @@ void validateEntry(std::span<const byte> entry, const entryPrefix& e, off_t offs
         throw corruptionError("tombstone entry with a value", offset);
 }
 
-} // namespace
-
-fileHandler fileHandler::create(const fs::path& path, valueTypeId type) {
-    // if (fs::exists(path))
-    //     throw ioError("file already exists: " + path.string());
-
-    fileDescriptor fd(::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, 
-        S_IRUSR | S_IWUSR | S_IRGRP)); // -rw-r-----
-
-    if (fd.get() == -1) {
-        switch (errno) {
-            case EEXIST: {
-                throw ioError(std::string(strerror(errno)) + ": " + path.string());
-                break;
-            }
-
-            default: {
-                throw ioError("Unknown file error while creating" + std::string(strerror(errno)));
-                break;
-            }
-        }
-    }
-
-    // std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary | std::ios::trunc);
-    // if (!f) throw ioError("cannot create file: " + path.string());
-
-    fileHandler h(std::move(const_cast<std::filesystem::path&>(path)), std::move(fd)); // SCARY
-    h.writeHeader(type);
+std::array<byte, kHeaderSize> encodeHeader(valueTypeId type) {
+    std::array<byte, kHeaderSize> h{};
+    std::copy(kMagic.begin(), kMagic.end(), h.begin());
+    h[4] = kFormatVersion;
+    h[5] = static_cast<byte>(type);
+    h[6] = 0; // flags, reserved
     return h;
 }
 
-fileHandler fileHandler::open(const fs::path& path, valueTypeId expectedType) {
-    // if (!fs::is_regular_file(path))
-    //     throw ioError("file not found: " + path.string());
+std::vector<byte> encodeEntry(bool tombstone, const std::string& key, std::span<const byte> value) {
+    if (key.empty() || key.size() > kMaxKeySize)
+        throw sizeLimitError("key size must be 1.." + std::to_string(kMaxKeySize) +
+                             " bytes, got " + std::to_string(key.size()));
+    if (value.size() > kMaxValueSize)
+        throw sizeLimitError("value size must be at most " + std::to_string(kMaxValueSize) +
+                             " bytes, got " + std::to_string(value.size()));
 
-    fileDescriptor fd(::open(path.c_str(),O_RDWR)); 
+    std::vector<byte> buf;
+    buf.reserve(kEntryPrefixSize + key.size() + value.size() + kCrcSize);
+    buf.push_back(tombstone ? 1 : 0);
+    buf.push_back(static_cast<byte>(key.size()));
+    writeU16(buf, static_cast<std::uint16_t>(value.size()));
+    buf.insert(buf.end(), key.begin(), key.end());
+    buf.insert(buf.end(), value.begin(), value.end());
+    writeU32(buf, crc32(buf));
+    return buf;
+}
 
-
-    // std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
-    if (fd.get() == -1) {
-        switch (errno) {
-            case EEXIST: {
-                throw ioError(std::string(strerror(errno)) + ": " + path.string());
-                break;
-            }
-
-            default: {
-                throw ioError("Unknown file error while creating:" + std::string(strerror(errno)));
-                break;
-            }
+// Writes all of `data` at `offset`: handles short writes and EINTR.
+void writeAll(int fd, std::span<const byte> data, off_t offset) {
+    std::size_t done = 0;
+    while (done < data.size()) {
+        const ssize_t n = ::pwrite(fd, data.data() + done, data.size() - done,
+                                   offset + static_cast<off_t>(done));
+        if (n == -1) {
+            const int err = errno;
+            if (err == EINTR) continue;
+            throwIo("write failed", err);   // e.g. ENOSPC, EIO
         }
+        if (n == 0) throw ioError("write failed: no progress");
+        done += static_cast<std::size_t>(n);
+    }
+}
+
+} // namespace
+
+fileHandler fileHandler::create(const fs::path& path, valueTypeId type) {
+    fileDescriptor fd(::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR,
+                             S_IRUSR | S_IWUSR | S_IRGRP)); // -rw-r-----
+    if (fd.get() == -1) {
+        const int err = errno;              // EEXIST, EACCES, ENOENT...
+        throwIo("cannot create " + path.string(), err);
     }
 
+    try {
+        writeAll(fd.get(), encodeHeader(type), 0);
+    } catch (...) {
+        ::unlink(path.c_str());             // do not leave a file without a header behind
+        throw;
+    }
+    return fileHandler(path, std::move(fd), type, static_cast<off_t>(kHeaderSize));
+}
 
-//    fileHandler h(std::move(const_cast<std::filesystem::path&>(path)), std::move(fd)); // BAD DECISION? yea it is
-    fileHandler h(path, std::move(fd));
-    h.fileSize = fs::file_size(path);
+fileHandler fileHandler::open(const fs::path& path, valueTypeId expectedType) {
+    fileDescriptor fd(::open(path.c_str(), O_RDWR));
+    if (fd.get() == -1) {
+        const int err = errno;              // ENOENT, EACCES, EISDIR...
+        throwIo("cannot open " + path.string(), err);
+    }
+
+    struct stat st{};
+    if (::fstat(fd.get(), &st) == -1) {
+        const int err = errno;
+        throwIo("cannot stat " + path.string(), err);
+    }
+    if (!S_ISREG(st.st_mode))
+        throw ioError("not a regular file: " + path.string());
+
+    fileHandler h(path, std::move(fd), expectedType, st.st_size);
 
     const header hdr = h.readHeader();
     if (hdr.version != kFormatVersion)
@@ -119,40 +148,8 @@ fileHandler fileHandler::open(const fs::path& path, valueTypeId expectedType) {
     return h;
 }
 
-void fileHandler::handleReadErrors(ssize_t amountRead) {
-
-    if (amountRead == -1) { 
-        switch (errno) {
-            case EINTR: { return; }
-            default: { throw ioError("Unknown writing error: " + std::string(strerror(errno))); }
-        }
-    } else if (amountRead == 0) {
-        throw ioError("End of file reached");
-    }
-
-}
-void fileHandler::writeHeader(valueTypeId type) {
-  std::array<byte, kHeaderSize> h{};
-  std::copy(kMagic.begin(), kMagic.end(), h.begin());
-  h[4] = kFormatVersion;
-  h[5] = static_cast<byte>(type);
-  h[6] = 0; // flags, reserved
-
-  //    file.seekp(0);
-  //    file.flush();
-  // file.write(reinterpret_cast<const char*>(h.data()), h.size());
-  ssize_t written =
-      pwrite(fd.get(), reinterpret_cast<const char *>(h.data()), h.size(), 0);
-  //    if (!file) throw ioError("failed to write header");
-  if (written == -1) {
-    throw ioError("Error while writing header: " +
-                  std::string(strerror(errno)));
-  }
-  fileSize = kHeaderSize;
-}
-
 header fileHandler::readHeader() {
-    if (fileSize < kHeaderSize)
+    if (static_cast<std::size_t>(fileSize) < kHeaderSize)
         throw formatError("file is too small to contain a header");
 
     std::array<byte, kHeaderSize> h{};
@@ -164,37 +161,34 @@ header fileHandler::readHeader() {
     return header{h[4], static_cast<valueTypeId>(h[5]), h[6]};
 }
 
-void fileHandler::readExact(off_t offset, byte* dst, size_t n) {
-//    file.clear();
-//    file.seekg(static_cast<std::streamoff>(offset));
-//    file.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(n));
-
-    ssize_t amountRead = 0;
-    size_t totalRead = 0;
-    while (totalRead < n) {
-
-        offset += amountRead;
-        amountRead = pread(fd.get(), dst + totalRead, n - totalRead, offset);
-
-        if (amountRead == -1) { 
-            switch (errno) {
-                case EINTR: { continue; }
-                default: { throw ioError("Unknown reading error: " + std::string(strerror(errno))); }
-            }
-        } else if (amountRead == 0) {
-            throw ioError("End of file reached"); // or maybe.. other way?
+void fileHandler::readExact(off_t offset, byte* dst, std::size_t n) {
+    std::size_t done = 0;
+    while (done < n) {
+        const ssize_t r = ::pread(fd.get(), dst + done, n - done, offset + static_cast<off_t>(done));
+        if (r == -1) {
+            const int err = errno;
+            if (err == EINTR) continue;     // interrupted by a signal: just retry
+            throwIo("read failed", err);
         }
-
-        totalRead += amountRead;
+        if (r == 0) throw ioError("read failed: unexpected end of file");
+        done += static_cast<std::size_t>(r);
     }
 }
 
+void fileHandler::truncateTo(off_t newSize) {
+    if (::ftruncate(fd.get(), newSize) == -1) {   // -1 is the failure, 0 is success
+        const int err = errno;
+        throwIo("cannot truncate file", err);
+    }
+    fileSize = newSize;
+}
+
 void fileHandler::scan(const scanCallback& onEntry) {
-    off_t offset = kHeaderSize;
+    off_t offset = static_cast<off_t>(kHeaderSize);
     std::vector<byte> buf;
 
     while (offset < fileSize) {
-        const off_t remaining = fileSize - offset;
+        const auto remaining = static_cast<std::size_t>(fileSize - offset);
         if (remaining < kEntryPrefixSize) break;  // torn tail
 
         std::array<byte, kEntryPrefixSize> prefix{};
@@ -213,14 +207,11 @@ void fileHandler::scan(const scanCallback& onEntry) {
             std::string(reinterpret_cast<const char*>(buf.data() + kEntryPrefixSize), e.keySize)
         };
         onEntry(std::move(info));
-        offset += e.total;
+        offset += static_cast<off_t>(e.total);
     }
 
-    if (offset < fileSize) {
-        int truncated = ftruncate(fd.get(), offset);
-        if (!truncated) { throw ioError("Unable to truncate file due to corrupted entry: " + std::string(strerror(errno))); }
-    }
-//        truncateTo(offset);  // drop the incomplete last entry so appends stay valid
+    // drop the incomplete last entry so that later appends stay valid
+    if (offset < fileSize) truncateTo(offset);
 }
 
 off_t fileHandler::appendEntry(const std::string& key, std::span<const byte> value) {
@@ -232,71 +223,34 @@ void fileHandler::appendTombstone(const std::string& key) {
 }
 
 off_t fileHandler::writeEntry(bool tombstone, const std::string& key,
-                                      std::span<const byte> value) {
-    if (key.empty() || key.size() > kMaxKeySize)
-        throw sizeLimitError("key size must be 1.." + std::to_string(kMaxKeySize) +
-                             " bytes, got " + std::to_string(key.size()));
-    if (value.size() > kMaxValueSize)
-        throw sizeLimitError("value size must be at most " + std::to_string(kMaxValueSize) +
-                             " bytes, got " + std::to_string(value.size()));
-
-    std::vector<byte> buf;
-    buf.reserve(kEntryPrefixSize + key.size() + value.size() + kCrcSize);
-    buf.push_back(tombstone ? 1 : 0);
-    buf.push_back(static_cast<byte>(key.size()));
-    writeU16(buf, static_cast<std::uint16_t>(value.size()));
-    buf.insert(buf.end(), key.begin(), key.end());
-    buf.insert(buf.end(), value.begin(), value.end());
-    writeU32(buf, crc32(buf));
-
+                              std::span<const byte> value) {
+    const std::vector<byte> buf = encodeEntry(tombstone, key, value);
     const off_t offset = fileSize;
-//    file.clear();
-//    file.seekp(static_cast<std::streamoff>(offset));
-//    file.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
-//    file.flush();
-    size_t amountWritten = 0;
-    size_t totalWritten = 0;
 
-    while (totalWritten < buf.size()) {
-        
-        amountWritten = pwrite(fd.get(), buf.data() + totalWritten, buf.size() - totalWritten, offset + totalWritten);
-
-        if (amountWritten == -1) {
-            switch (errno) {
-                case EINTR: { continue; }
-                default: {
-                    int truncated = ftruncate(fd.get(), offset);
-                    if (!truncated) { throw ioError("Unable to truncate file due to corrupted entry: " + std::string(strerror(errno))); }
-                    throw ioError("Unknown writing error: " + std::string(strerror(errno)));
-                }
-            }
-        } else if (amountWritten == 0) {
-            throw ioError("Unknown writing error: !!!REALLY UNKNOWN!!!");
-        }
-        totalWritten += amountWritten;
-    }
-
-//    if (!file) {
+    try {
+        writeAll(fd.get(), buf, offset);
+    } catch (const ioError&) {
         // Don't leave half an entry behind: a later, shorter entry would not
         // overwrite it completely and the file would stop being scannable.
-        // try { truncateTo(offset); } catch (const error&) {}
-        // throw ioError("failed to write entry at offset " + std::to_string(offset));
-//    }
+        try { truncateTo(offset); } catch (const ioError&) {}
+        throw;
+    }
 
-    fileSize += buf.size();
+    fileSize += static_cast<off_t>(buf.size());
     return offset;
 }
 
 void fileHandler::readValue(off_t offset, std::vector<byte>& out) {
-    if (offset < kHeaderSize || fileSize < kEntryPrefixSize + kCrcSize ||
-        offset > fileSize - (kEntryPrefixSize + kCrcSize))
+    constexpr off_t minEntry = static_cast<off_t>(kEntryPrefixSize + kCrcSize);
+    if (offset < static_cast<off_t>(kHeaderSize) || fileSize < minEntry ||
+        offset > fileSize - minEntry)
         throw corruptionError("entry offset out of range", offset);
 
     std::array<byte, kEntryPrefixSize> prefix{};
     readExact(offset, prefix.data(), prefix.size());
 
     const entryPrefix e = parsePrefix(prefix.data());
-    if (fileSize - offset < e.total)
+    if (static_cast<std::size_t>(fileSize - offset) < e.total)
         throw corruptionError("entry extends past the end of the file", offset);
 
     std::vector<byte> buf(e.total);
@@ -308,32 +262,87 @@ void fileHandler::readValue(off_t offset, std::vector<byte>& out) {
     const auto valueBegin = buf.begin() + static_cast<std::ptrdiff_t>(kEntryPrefixSize + e.keySize);
     out.assign(valueBegin, valueBegin + static_cast<std::ptrdiff_t>(e.valueSize));
 }
-//fileHandler::~fileHandler() {
-//    close(fd.get());
-//}
 
-// void fileHandler::truncateTo(off_t newSize) {
-//     file.close();
-//     std::error_code ec;
-//     fs::resize_file(path, newSize, ec);
-//     if (ec) throw ioError("failed to truncate file: " + ec.message());
+std::unordered_map<std::string, off_t>
+fileHandler::compact(const std::unordered_map<std::string, off_t>& live) {
+    // keep the original relative order of the entries
+    std::vector<std::pair<off_t, const std::string*>> order;
+    order.reserve(live.size());
+    for (const auto& [key, offset] : live) order.emplace_back(offset, &key);
+    std::sort(order.begin(), order.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
 
-//     file.clear();
-//     file.open(path, std::ios::in | std::ios::out | std::ios::binary);
-//     if (!file) throw ioError("failed to reopen file after truncation");
-//     fileSize = newSize;
-// }
+    // the temporary file must be on the same filesystem as the original, or rename() fails
+    std::string tmpName = path.string() + ".XXXXXX";
+    const int rawFd = ::mkstemp(tmpName.data());
+    if (rawFd == -1) {
+        const int err = errno;
+        throwIo("cannot create a temporary file next to " + path.string(), err);
+    }
+    fileDescriptor tmp(rawFd);
+
+    std::unordered_map<std::string, off_t> newOffsets;
+    off_t newSize = static_cast<off_t>(kHeaderSize);
+
+    try {
+        // mkstemp() makes the file 0600: keep the permissions of the original instead
+        struct stat st{};
+        if (::fstat(fd.get(), &st) == -1) {
+            const int err = errno;
+            throwIo("cannot stat " + path.string(), err);
+        }
+        if (::fchmod(tmp.get(), st.st_mode & 07777) == -1) {
+            const int err = errno;
+            throwIo("cannot set permissions of " + tmpName, err);
+        }
+
+        writeAll(tmp.get(), encodeHeader(typeId), 0);
+
+        std::vector<byte> value;
+        for (const auto& [offset, key] : order) {
+            readValue(offset, value);       // also verifies the checksum
+            const std::vector<byte> entry = encodeEntry(false, *key, value);
+            writeAll(tmp.get(), entry, newSize);
+            newOffsets.emplace(*key, newSize);
+            newSize += static_cast<off_t>(entry.size());
+        }
+
+        // the data must be on disk before the rename makes it the real file
+        if (::fsync(tmp.get()) == -1) {
+            const int err = errno;
+            throwIo("fsync failed", err);
+        }
+        if (::rename(tmpName.c_str(), path.c_str()) == -1) {
+            const int err = errno;
+            throwIo("cannot replace " + path.string(), err);
+        }
+    } catch (...) {
+        ::unlink(tmpName.c_str());          // the original is untouched
+        throw;
+    }
+
+    // from here nothing can throw: the old descriptor (now an unlinked file) is closed by the move
+    fd = std::move(tmp);
+    fileSize = newSize;
+    return newOffsets;
+}
 
 fileHandler::fileDescriptor::fileDescriptor(int fd_) : fd(fd_) {}
 
-fileHandler::fileDescriptor& fileHandler::fileDescriptor::operator=(fileDescriptor &&fd_) {
-    if (this == &fd_) { return *this; }
-    if (fd != -1) { ::close(fd); std::cout << "SOMETHING WENT VERY VERY WRONG!" << std::endl; } // just for consistency, IT SHOULD NOT BE USED EVER
+fileHandler::fileDescriptor::fileDescriptor(fileDescriptor&& fd_) noexcept : fd(fd_.fd) {
+    fd_.fd = -1;
+}
+
+fileHandler::fileDescriptor& fileHandler::fileDescriptor::operator=(fileDescriptor&& fd_) noexcept {
+    if (this == &fd_) return *this;
+    if (fd != -1) ::close(fd);
     fd = fd_.fd;
     fd_.fd = -1;
-  return *this;
+    return *this;
 }
-fileHandler::fileDescriptor::fileDescriptor(fileDescriptor &&fd_) : fd(fd_.fd) { fd_.fd = -1;}
-fileHandler::fileDescriptor::~fileDescriptor() { close(fd); }
-int fileHandler::fileDescriptor::get() { return fd; }
+
+fileHandler::fileDescriptor::~fileDescriptor() {
+    if (fd != -1) ::close(fd);
+}
+
 } // namespace fdb

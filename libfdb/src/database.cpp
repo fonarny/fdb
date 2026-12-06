@@ -26,7 +26,7 @@ void database::rebuildIndex() {
 }
 
 void database::write(const std::string& key, std::span<const byte> value) {
-    const std::uint64_t offset = file.appendEntry(key, value);  // throws before the index is touched
+    const off_t offset = file.appendEntry(key, value);  // throws before the index is touched
     index.insert_or_assign(key, offset);
 }
 
@@ -43,6 +43,11 @@ bool database::remove(const std::string& key) {
     file.appendTombstone(key);  // the old offset is not needed: we only append
     index.erase(it);
     return true;
+}
+
+void database::shrink() {
+    // compact() throws before touching anything, so the index is replaced only on success
+    index = file.compact(index);
 }
 
 } // namespace fdb

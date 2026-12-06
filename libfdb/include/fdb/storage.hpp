@@ -35,6 +35,10 @@ public:
     // Returns false if the key does not exist.
     bool remove(const std::string& key) { return db.remove(key); }
 
+    // Drops outdated versions and deleted keys from the file (it only grows otherwise).
+    // The stored data stays the same; only the file gets smaller.
+    void shrink() { db.shrink(); }
+
     bool        contains(const std::string& key) const { return db.contains(key); }
     std::size_t size() const noexcept { return db.size(); }
 

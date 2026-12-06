@@ -2,15 +2,13 @@
 
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <span>
 #include <string>
 #include <sys/types.h>
+#include <unordered_map>
 #include <vector>
 #include <fdb/detail/format.hpp>
-
-#include<fcntl.h>
 
 namespace fdb {
 
@@ -19,31 +17,30 @@ namespace fdb {
 // offset and walks the file. What an entry *means* is the database's business.
 class fileHandler {
 public:
-    // What scan() reports for each valid entry. The value is not needed
-    // to rebuild the index, so it is not delivered.
+    // RAII wrapper over a POSIX file descriptor (move-only, closes in the destructor).
     struct fileDescriptor {
-        
         fileDescriptor(int fd_);
 
         fileDescriptor(const fileDescriptor&) = delete;
         fileDescriptor& operator=(const fileDescriptor&) = delete;
 
-        fileDescriptor(fileDescriptor&& fd_);
-        fileDescriptor& operator=(fileDescriptor&& fd_);
+        fileDescriptor(fileDescriptor&& fd_) noexcept;
+        fileDescriptor& operator=(fileDescriptor&& fd_) noexcept;
 
         ~fileDescriptor();
 
-        int get();
+        int get() const { return fd; }
 
-        private:
-            int fd;
+    private:
+        int fd;
     };
 
+    // What scan() reports for each valid entry. The value is not needed
+    // to rebuild the index, so it is not delivered.
     struct entryInfo {
-//        std::uint64_t offset;     // offset of the entry's first byte
-        off_t offset;
-        bool          tombstone;
-        std::string   key;
+        off_t       offset;     // offset of the entry's first byte
+        bool        tombstone;
+        std::string key;
     };
     using scanCallback = std::function<void(entryInfo&&)>;
 
@@ -66,26 +63,28 @@ public:
     // (previous contents of `out` are replaced).
     void readValue(off_t offset, std::vector<byte>& out);
 
+    // Rewrites the file so that it contains only the live entries `live` (key -> offset).
+    // The new content goes to a temporary file (mkstemp) next to the original, which is
+    // then renamed over it. Returns key -> new offset. If anything fails the original
+    // file and this object stay exactly as they were.
+    std::unordered_map<std::string, off_t> compact(const std::unordered_map<std::string, off_t>& live);
+
     // Offset where the next entry will be written (= current file size).
     off_t size() const noexcept { return fileSize; }
 
-//    ~fileHandler();
-
 private:
-    fileHandler(std::filesystem::path path, fileDescriptor&& fd_)
-        : path(std::move(path)), fd(std::move(fd_)) {}
+    fileHandler(std::filesystem::path path, fileDescriptor&& fd_, valueTypeId type, off_t size)
+        : path(std::move(path)), fd(std::move(fd_)), typeId(type), fileSize(size) {}
 
-    void handleReadErrors(ssize_t amountRead);
-
-    void          writeHeader(valueTypeId type);
-    header        readHeader();
-    void          readExact(off_t offset, byte* dst, std::size_t n);
-    off_t writeEntry(bool tombstone, const std::string& key, std::span<const byte> value);
-    void          truncateTo(off_t newSize);
+    header readHeader();
+    void   readExact(off_t offset, byte* dst, std::size_t n);
+    off_t  writeEntry(bool tombstone, const std::string& key, std::span<const byte> value);
+    void   truncateTo(off_t newSize);
 
     std::filesystem::path path;
-    fileDescriptor           fd;
-    off_t         fileSize = 0;   // also the offset of the next append
+    fileDescriptor        fd;
+    valueTypeId           typeId;
+    off_t                 fileSize = 0;   // also the offset of the next append
 };
 
 } // namespace fdb

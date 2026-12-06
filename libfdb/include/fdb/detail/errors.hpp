@@ -11,9 +11,15 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-class ioError : public error {            // OS / stream level failures
+class ioError : public error {            // OS level failures
 public:
-    using error::error;
+    // `errnoCode` is the errno value of the failed call (0 if there is none),
+    // so the caller can tell ENOENT from EACCES, ENOSPC and so on.
+    explicit ioError(const std::string& what, int errnoCode = 0)
+        : error(what), code(errnoCode) {}
+    int errnoCode() const noexcept { return code; }
+private:
+    int code;
 };
 
 class formatError : public error {        // bad magic, version, type mismatch

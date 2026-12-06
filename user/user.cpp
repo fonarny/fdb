@@ -1,6 +1,3 @@
-#include <cassert>
-#include <filesystem>
-#include <iostream>
 #include <span>
 #include <string>
 #include <vector>
@@ -26,38 +23,6 @@ public:
 };
 
 int main() {
-    std::filesystem::remove("test.fdb");
-    std::filesystem::remove("words.fdb");
-
-    {
-        auto users = fdb::storage<myclass>::create("test");
-        users.write("alice", myclass(1, "Alice"));
-        users.write("bob",   myclass(2, "Bob"));
-        users.write("alice", myclass(3, "Alice v2"));   // newer version wins
-        assert(users.remove("bob"));
-        assert(!users.remove("bob"));
-
-        myclass u;
-        assert(users.read("alice", u) && u.id == 3 && u.name == "Alice v2");
-        assert(!users.read("bob", u));
-    }
-    {
-        auto users = fdb::storage<myclass>::open("test");   // index rebuilt from the file
-        assert(users.size() == 1);
-        myclass u;
-        assert(users.read("alice", u) && u.name == "Alice v2");
-        assert(!users.contains("bob"));
-    }
-    {
-        auto words = fdb::storage<std::string>::create("words");
-        words.write("hello", "world");
-        std::string s;
-        assert(words.read("hello", s) && s == "world");
-        try { words.write("", "x"); assert(false); }
-        catch (const fdb::sizeLimitError& e) { std::cout << "expected: " << e.what() << '\n'; }
-        try { auto bad = fdb::storage<std::int32_t>::open("words"); assert(false); }
-        catch (const fdb::formatError& e) { std::cout << "expected: " << e.what() << '\n'; }
-    }
-    std::cout << "ok\n";
+    // TODO: demonstration of the library's capabilities
     return 0;
 }

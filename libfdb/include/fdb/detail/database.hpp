@@ -27,6 +27,10 @@ public:
     // Returns false (and writes nothing) if the key does not exist.
     bool remove(const std::string& key);
 
+    // Rewrites the file without the outdated and deleted entries (see fileHandler::compact).
+    // If it throws, the file and the index are unchanged.
+    void shrink();
+
     bool        contains(const std::string& key) const { return index.contains(key); }
     std::size_t size() const noexcept { return index.size(); }
 
@@ -37,7 +41,7 @@ private:
     void rebuildIndex();
 
     fileHandler file;
-    std::unordered_map<std::string, std::uint64_t> index;  // key -> entry offset
+    std::unordered_map<std::string, off_t> index;  // key -> entry offset
 };
 
 } // namespace fdb
