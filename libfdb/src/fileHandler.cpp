@@ -1,7 +1,10 @@
+#include "fdb/detail/format.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 
@@ -15,6 +18,8 @@
 #include <fdb/detail/fileHandler.hpp>
 #include <fdb/detail/bytes.hpp>
 #include <fdb/detail/errors.hpp>
+#include <vector>
+#include <iostream>
 
 namespace fs = std::filesystem;
 
@@ -146,6 +151,111 @@ fileHandler fileHandler::open(const fs::path& path, valueTypeId expectedType) {
                           std::to_string(static_cast<int>(hdr.typeId)) + ", expected " +
                           std::to_string(static_cast<int>(expectedType)));
     return h;
+}
+
+std::array<byte, kMapHeaderSize> fileHandler::encodeMapHeader(std::uint32_t checkSum) {
+
+    struct stat st{};
+    if (::fstat(fd.get(), &st) == -1) {
+        const int err = errno;
+        throw mapError("cannot stat " + path.string() + std::string(strerror(err)));
+    }
+    if (!S_ISREG(st.st_mode))
+        throw mapError("not a regular file: " + path.string());
+
+
+    std::vector<byte> h;
+    h.reserve(kMapHeaderSize);
+//    std::copy(kMapMagic.begin(), kMapMagic.end(), h.begin());
+    h.insert(h.end(), kMapMagic.cbegin(), kMapMagic.end());
+    h.push_back(kFormatVersion);
+    writeU64(h, static_cast<std::uint64_t>(st.st_size));
+    writeU64(h, static_cast<std::uint64_t>(st.st_dev));
+    writeU64(h, static_cast<std::uint64_t>(st.st_ino));
+    writeU64(h, static_cast<std::uint64_t>(st.st_mtime));
+    writeU64(h, static_cast<std::uint64_t>(st.st_ctime));
+    write256(h, sha256().data());
+    writeU32(h, checkSum);
+
+    std::array<byte, kMapHeaderSize> result;
+    std::copy(h.begin(), h.end(), result.begin());
+
+    return result;
+}
+std::array<byte, kSha256Size> fileHandler::sha256() { 
+    const size_t chunkSize = 4096;
+    off_t offset = 0;
+
+    rhash ctx = rhash_init(RHASH_SHA256);
+
+    ssize_t bytesRead;
+    byte* buf = static_cast<byte*>(malloc(chunkSize));
+    do {
+        bytesRead = 0;
+        while (bytesRead < chunkSize) {
+            const ssize_t readHere = ::pread(fd.get(), buf + bytesRead, chunkSize - bytesRead, offset + static_cast<off_t>(bytesRead));
+            if (readHere == -1) {
+                const int err = errno;
+                if (err == EINTR) continue;     // interrupted by a signal: just retry
+                free(buf);
+                rhash_free(ctx);
+                throwIo("read failed", err);
+            }
+
+            if (readHere == 0) break;
+            bytesRead += static_cast<std::size_t>(readHere);
+        }
+        rhash_update(ctx, buf, static_cast<std::size_t>(bytesRead));
+        offset += bytesRead;
+    } while(bytesRead == static_cast<ssize_t>(chunkSize));
+    free(buf);
+
+    std::array<byte, kSha256Size> result;
+
+    rhash_final(ctx, result.data());
+    rhash_free(ctx);
+
+    return result;
+
+}
+
+void fileHandler::createMap(std::span<byte> data) {
+
+    std::filesystem::path mapPath = path;
+    mapPath.replace_extension(".fdbm");
+
+    struct stat dummy{};
+    if (::stat(mapPath.c_str(), &dummy) == 0) { 
+        int status = unlink(mapPath.c_str());
+        if (status == -1) {
+            throw mapError("Unable to delete " + mapPath.string() + ": " + strerror(errno));
+        }
+    }
+    
+    int mapFd = ::open(mapPath.c_str(), O_CREAT | O_EXCL | O_RDWR, 
+    S_IRUSR | S_IWUSR | S_IRGRP); // -rw-r-----
+
+    if (mapFd == -1) {
+        const int err = errno;              // ENOENT, EACCES, EISDIR...
+        throw mapError("cannot open " + path.string() + ": " + strerror(err));
+    }
+
+    struct stat st{};
+    if (::fstat(mapFd, &st) == -1) {
+        std::cout << "trying to stat map file" << std::endl;
+        const int err = errno;
+        throw mapError("cannot stat " + path.string() + strerror(err));
+    }
+    if (!S_ISREG(st.st_mode))
+        throw mapError("not a regular file: " + path.string());
+
+
+
+    writeAll(mapFd, encodeMapHeader(crc32(data)), 0); // header
+    writeAll(mapFd, data, kMapHeaderSize); // map
+
+    std::cout << "MAP CREATED" << std::endl;
+
 }
 
 header fileHandler::readHeader() {

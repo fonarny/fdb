@@ -17,8 +17,14 @@ inline constexpr byte        kFormatVersion   = 0;
 inline constexpr std::size_t kHeaderSize      = 7;
 inline constexpr std::size_t kEntryPrefixSize = 4;  // tombstone(1) + key size(1) + value size(2)
 inline constexpr std::size_t kCrcSize         = 4;
-inline constexpr std::size_t kMaxKeySize      = 255;    // 1-byte field
+inline constexpr std::size_t kMaxKeySize      = 254;    // 1-byte field
 inline constexpr std::size_t kMaxValueSize    = 65535;  // 2-byte field
+
+inline constexpr std::array<byte, 4> kMapMagic{'F', 'D', 'B', 'M'};
+inline constexpr std::size_t kMapHeaderSize      = 80;
+inline constexpr std::size_t kMapEntrySize      = kMaxKeySize + 8;
+inline constexpr std::size_t kSha256Size         = 32;
+inline constexpr std::size_t kMetaSize         = 8;
 
 enum class valueTypeId : byte {
     bytes   = 1,

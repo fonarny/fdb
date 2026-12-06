@@ -41,4 +41,10 @@ private:
     std::uint64_t errorOffset;
 };
 
+class mapError : public error {     // troubles with map
+public:
+    using error::error;
+};
+
+
 } // namespace fdb

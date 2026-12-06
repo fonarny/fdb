@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <span>
 #include <string>
+#include <iostream>
 #include <unordered_map>
 #include <vector>
 #include <fdb/detail/fileHandler.hpp>
@@ -16,6 +17,8 @@ class database {
 public:
     static database create(const std::string& name, valueTypeId type);
     static database open  (const std::string& name, valueTypeId type);
+
+//    void createMap();
 
     // Appends the entry; the index is updated only after the write succeeded.
     void write(const std::string& key, std::span<const byte> value);
@@ -31,17 +34,24 @@ public:
     // If it throws, the file and the index are unchanged.
     void shrink();
 
+    void saveMap();
+
     bool        contains(const std::string& key) const { return index.contains(key); }
     std::size_t size() const noexcept { return index.size(); }
 
+    ~database();
+
+    database(database&& db);
+
 private:
-    explicit database(fileHandler file) : file(std::move(file)) {}
+    explicit database(fileHandler file) : file(std::move(file)) { std::cout << "database::database regular" << std::endl; }
 
     static std::filesystem::path pathFor(const std::string& name);
     void rebuildIndex();
 
     fileHandler file;
     std::unordered_map<std::string, off_t> index;  // key -> entry offset
+    bool finalInstance = false;
 };
 
 } // namespace fdb

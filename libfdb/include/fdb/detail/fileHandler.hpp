@@ -1,13 +1,17 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <sys/types.h>
 #include <unordered_map>
 #include <vector>
+#include <sys/stat.h>
 #include <fdb/detail/format.hpp>
 
 namespace fdb {
@@ -42,10 +46,21 @@ public:
         bool        tombstone;
         std::string key;
     };
+
+    // struct fileFingerprint {
+    //     size_t size;
+    //     dev_t device;
+    //     ino_t inode;
+    //     time_t modified;
+    //     time_t changedState;
+    // }
+
     using scanCallback = std::function<void(entryInfo&&)>;
 
     static fileHandler create(const std::filesystem::path& path, valueTypeId type);
     static fileHandler open  (const std::filesystem::path& path, valueTypeId expectedType);
+
+    void createMap(std::span<byte> data);
 
     // Walks all entries after the header, validates them, calls the callback.
     // An incomplete entry at the very end (torn write) is truncated away.
@@ -74,12 +89,17 @@ public:
 
 private:
     fileHandler(std::filesystem::path path, fileDescriptor&& fd_, valueTypeId type, off_t size)
-        : path(std::move(path)), fd(std::move(fd_)), typeId(type), fileSize(size) {}
+        : path(std::move(path)), fd(std::move(fd_)), typeId(type), fileSize(size) { }
 
     header readHeader();
     void   readExact(off_t offset, byte* dst, std::size_t n);
     off_t  writeEntry(bool tombstone, const std::string& key, std::span<const byte> value);
     void   truncateTo(off_t newSize);
+
+    std::array<byte, kMapHeaderSize> encodeMapHeader(std::uint32_t checkSum);
+
+    std::array<byte, kSha256Size> sha256();
+
 
     std::filesystem::path path;
     fileDescriptor        fd;

@@ -1,4 +1,9 @@
+#include "fdb/detail/bytes.hpp"
+#include "fdb/detail/format.hpp"
 #include <fdb/detail/database.hpp>
+#include <vector>
+#include <algorithm>
+#include <iostream>
 
 namespace fdb {
 
@@ -7,6 +12,7 @@ std::filesystem::path database::pathFor(const std::string& name) {
 }
 
 database database::create(const std::string& name, valueTypeId type) {
+    std::cout << "database::create" << std::endl;
     return database(fileHandler::create(pathFor(name), type));
 }
 
@@ -15,6 +21,8 @@ database database::open(const std::string& name, valueTypeId type) {
     db.rebuildIndex();
     return db;
 }
+
+//void database::createMap() { file.createMap(); }
 
 void database::rebuildIndex() {
     file.scan([this](fileHandler::entryInfo&& e) {
@@ -48,6 +56,35 @@ bool database::remove(const std::string& key) {
 void database::shrink() {
     // compact() throws before touching anything, so the index is replaced only on success
     index = file.compact(index);
+}
+void database::saveMap() {
+    std::vector<byte> map;
+    map.reserve(index.size() * kMapEntrySize);
+    std::for_each(index.cbegin(), index.cend(), [&map](const std::pair<std::string, std::uint64_t>& entry) {
+        int i = 0;
+        for(char c : entry.first) { map.push_back(c); i++; }
+        while (i < kMaxKeySize) { map.push_back('\0'); i++; }
+        writeU64(map, entry.second);
+    });
+    file.createMap(map);
+}
+
+database::~database() {
+//    if (!finalInstance) { return; }
+    std::cout << "database destructor" << std::endl;
+    // std::vector<byte> map;
+    // map.reserve(index.size() * kMapEntrySize);
+    // std::for_each(index.cbegin(), index.cend(), [&map](const std::pair<std::string, std::uint64_t>& entry) {
+    //     int i = 0;
+    //     for(char c : entry.first) { map.push_back(c); i++; }
+    //     while (i < kMaxKeySize) { map.push_back('\0'); i++; }
+    //     writeU64(map, entry.second);
+    // });
+    // file.createMap(map);
+}
+database::database(database &&db_) : file(std::move(db_.file)) {
+    finalInstance = true;
+    std::cout << "database::database move" << std::endl;
 }
 
 } // namespace fdb

@@ -44,6 +44,11 @@ inline void writeU32(std::vector<byte>& out, std::uint32_t v) {
 inline void writeU64(std::vector<byte>& out, std::uint64_t v) {
     for (int i = 0; i < 8; ++i) out.push_back(static_cast<byte>((v >> (8 * i)) & 0xFF));
 }
+
+inline void write256(std::vector<byte>& out, const byte* data) {
+    for (int i = 0; i < 32; ++i) out.push_back(data[i]);
+}
+
 inline std::uint64_t readU64(const byte* p) {
     std::uint64_t v = 0;
     for (int i = 7; i >= 0; --i) v = (v << 8) | p[i];
@@ -53,13 +58,12 @@ inline std::uint64_t readU64(const byte* p) {
 inline std::uint32_t crc32(std::span<const byte> data) {
 
     std::array<byte, 4> raw;
-    rhash_msg(RHASH_CRC32, data.data(), data.back(), raw.data()); // return value shpuld be more that 0
+    rhash_msg(RHASH_CRC32, data.data(), data.size(), raw.data()); // return value shpuld be more that 0
     return readU32(raw.data());
+}
 
-    // std::uint32_t c = 0xFFFFFFFFu;
-    // for (byte b : data)
-    //     c = detail::kCrcTable[(c ^ b) & 0xFFu] ^ (c >> 8);
-    // return c ^ 0xFFFFFFFFu;
+inline std::uint32_t sha256(std::span<const byte> data, std::array<std::uint8_t, 32> out) {
+    rhash_msg(RHASH_SHA256, data.data(), data.size(), out.data()); // return value shpuld be more that 0
 }
 
 
