@@ -13,6 +13,7 @@ target_sources(fdb
     PRIVATE
         libfdb/src/database.cpp
         libfdb/src/fileHandler.cpp
+        libfdb/src/map.cpp
 
     PUBLIC
         FILE_SET HEADERS
@@ -25,6 +26,7 @@ target_sources(fdb
             libfdb/include/fdb/detail/fileHandler.hpp
             libfdb/include/fdb/detail/format.hpp
             libfdb/include/fdb/detail/serializer.hpp
+            libfdb/include/fdb/detail/map.hpp
 )
 
 find_library(RHASH_LIB rhash REQUIRED)

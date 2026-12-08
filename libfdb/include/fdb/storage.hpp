@@ -36,7 +36,15 @@ public:
     // Returns false if the key does not exist.
     bool remove(const std::string& key) { return db.remove(key); }
 
-    bool saveMap();
+    bool saveMap() {
+    try { db.saveMap(); }
+    catch(mapError err) {
+        std::cout << "Could not save map:" << std::endl;
+        std::cout << err.what() << std::endl;
+        return false;
+    }
+    return true;
+}
 
     // Drops outdated versions and deleted keys from the file (it only grows otherwise).
     // The stored data stays the same; only the file gets smaller.
@@ -49,16 +57,15 @@ private:
     explicit storage(database db) : db(std::move(db)) {}
     database db;
 };
-template <typename valueType>
-  requires serializable<valueType>
-inline bool storage<valueType>::saveMap() {
-    try { db.saveMap(); }
-    catch(mapError err) {
-        std::cout << "Could not save map:" << std::endl;
-        std::cout << err.what() << std::endl;
-        return false;
-    }
-    return true;
-}
+// template <typename valueType> requires serializable<valueType>
+// inline bool storage<valueType>::saveMap() {
+//     try { db.saveMap(); }
+//     catch(mapError err) {
+//         std::cout << "Could not save map:" << std::endl;
+//         std::cout << err.what() << std::endl;
+//         return false;
+//     }
+//     return true;
+// }
 
 } // namespace fdb

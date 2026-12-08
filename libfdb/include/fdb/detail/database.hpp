@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstdint>
 #include <filesystem>
 #include <span>
 #include <string>
@@ -36,12 +35,14 @@ public:
 
     void saveMap();
 
+    bool readMap();
+
     bool        contains(const std::string& key) const { return index.contains(key); }
     std::size_t size() const noexcept { return index.size(); }
 
-    ~database();
+    // ~database();
 
-    database(database&& db);
+    // database(database&& db);
 
 private:
     explicit database(fileHandler file) : file(std::move(file)) { std::cout << "database::database regular" << std::endl; }

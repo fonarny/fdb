@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <algorithm>
 #include <vector>
+#include <unordered_map>
 #include <fdb/detail/bytes.hpp>
 #include <fdb/detail/errors.hpp>
 #include <fdb/detail/format.hpp>
@@ -99,5 +101,25 @@ template <> struct serializer<double> {
         return std::bit_cast<double>(readU64(in.data()));
     }
 };
+
+template <> struct serializer<std::unordered_map<std::string, off_t>> {
+    static constexpr valueTypeId typeId = valueTypeId::unordered_map_string_off_t;
+    static void serialize(const std::unordered_map<std::string, off_t>& v, std::vector<byte>& out) {
+        // out.insert(out.end(), v.begin(), v.end());
+        // map.reserve(v.size() * kMapEntrySize);
+        std::for_each(v.cbegin(), v.cend(), [&out](const std::pair<std::string, std::uint64_t>& entry) {
+            int i = 0;
+            for(char c : entry.first) { out.push_back(c); i++; }
+            out.push_back('\0');
+//            while (i < kMaxKeySize + 1) { map.push_back('\0'); i++; }
+            writeU64(out, static_cast<std::uint64_t>(entry.second));
+        });
+
+    }
+    static std::string deserialize(std::span<const byte> in) {
+        return std::string(reinterpret_cast<const char*>(in.data()), in.size());
+    }
+};
+
 
 } // namespace fdb

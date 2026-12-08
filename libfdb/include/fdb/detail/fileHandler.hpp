@@ -1,11 +1,9 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 #include <ctime>
 #include <filesystem>
 #include <functional>
-#include <memory>
 #include <span>
 #include <string>
 #include <sys/types.h>
@@ -47,14 +45,6 @@ public:
         std::string key;
     };
 
-    // struct fileFingerprint {
-    //     size_t size;
-    //     dev_t device;
-    //     ino_t inode;
-    //     time_t modified;
-    //     time_t changedState;
-    // }
-
     using scanCallback = std::function<void(entryInfo&&)>;
 
     static fileHandler create(const std::filesystem::path& path, valueTypeId type);
@@ -66,6 +56,8 @@ public:
     // An incomplete entry at the very end (torn write) is truncated away.
     // Any other invalid entry throws corruptionError.
     void scan(const scanCallback& onEntry);
+
+    void readMap(const scanCallback& onEntry);
 
     // Appends a regular entry at the end of the file and returns its offset.
     // Throws sizeLimitError if the key is empty/too long or the value is too long.
@@ -96,13 +88,11 @@ private:
     off_t  writeEntry(bool tombstone, const std::string& key, std::span<const byte> value);
     void   truncateTo(off_t newSize);
 
-    std::array<byte, kMapHeaderSize> encodeMapHeader(std::uint32_t checkSum);
-
-    std::array<byte, kSha256Size> sha256();
-
+//    std::array<byte, kSha256Size> sha256();
 
     std::filesystem::path path;
     fileDescriptor        fd;
+//    unsigned char         formatVersion;
     valueTypeId           typeId;
     off_t                 fileSize = 0;   // also the offset of the next append
 };
