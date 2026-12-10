@@ -116,6 +116,26 @@ template <> struct serializer<std::unordered_map<std::string, off_t>> {
         });
 
     }
+    static void serializePartially(const std::unordered_map<std::string, off_t>& v, std::vector<byte>& out, 
+        std::unordered_map<std::string, off_t>::const_iterator lborder, std::unordered_map<std::string, off_t>::const_iterator rborder) {
+            std::for_each(lborder, rborder, [&out](const std::pair<std::string, std::uint64_t>& entry) {
+            int i = 0;
+            for(char c : entry.first) { out.push_back(c); i++; }
+            out.push_back('\0');
+//            while (i < kMaxKeySize + 1) { map.push_back('\0'); i++; }
+            writeU64(out, static_cast<std::uint64_t>(entry.second));
+        });
+    }
+    static size_t deserializePartially(std::span<const byte> in, std::pair<std::string, off_t>& out) {
+        off_t terminatorOffset = findTerminator(in);
+        if (terminatorOffset != -1 && in.size() >= terminatorOffset + kOffsetSize + 1) {
+            out.first = readString(in.data());
+            out.second = readU64(in.data() + terminatorOffset + 1);
+            return terminatorOffset + kOffsetSize + 1;
+        }
+        else { return 0; }
+    }
+
     static std::string deserialize(std::span<const byte> in) {
         return std::string(reinterpret_cast<const char*>(in.data()), in.size());
     }

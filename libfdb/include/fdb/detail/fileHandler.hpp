@@ -46,18 +46,20 @@ public:
     };
 
     using scanCallback = std::function<void(entryInfo&&)>;
+    using getMapChunkCallback = std::function<int(std::vector<byte>& chunk, const int numEntriesPerChunk)>;
+    using mapParsingCallback = std::function<size_t(const std::span<byte>& chunk)>;
 
     static fileHandler create(const std::filesystem::path& path, valueTypeId type);
     static fileHandler open  (const std::filesystem::path& path, valueTypeId expectedType);
 
-    void createMap(std::span<byte> data);
+    void createMap(const getMapChunkCallback& getChunk);
 
     // Walks all entries after the header, validates them, calls the callback.
     // An incomplete entry at the very end (torn write) is truncated away.
     // Any other invalid entry throws corruptionError.
     void scan(const scanCallback& onEntry);
 
-    void readMap(const scanCallback& onEntry);
+    void readMap(const mapParsingCallback &parseMapChunk);
 
     // Appends a regular entry at the end of the file and returns its offset.
     // Throws sizeLimitError if the key is empty/too long or the value is too long.

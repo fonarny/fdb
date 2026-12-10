@@ -92,6 +92,11 @@ inline std::uint32_t crc32(std::span<const byte> data) {
     return readU32(raw.data());
 }
 
+inline off_t findTerminator( const std::span<const byte>& in) {
+    for(int i = 0; i < in.size(); i++) { if (in[i] == '\0') return i; }
+    return -1;
+}
+
 // inline std::uint32_t sha256(std::span<const byte> data, std::array<std::uint8_t, 32> out) {
 //     rhash_msg(RHASH_SHA256, data.data(), data.size(), out.data()); // return value shpuld be more that 0
 // }

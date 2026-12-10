@@ -1,6 +1,7 @@
 #include "fdb/detail/errors.hpp"
 #include "fdb/detail/format.hpp"
 #include "fdb/detail/serializer.hpp">
+#include <iterator>
 #include <string>
 #include <unordered_map>
 #include <fdb/detail/database.hpp>
@@ -70,28 +71,46 @@ void database::shrink() {
     index = file.compact(index);
 }
 void database::saveMap() {
-     std::vector<byte> map;
-     serializer<std::unordered_map<std::string, off_t>>::serialize(index, map);
-    // map.reserve(index.size() * kMapEntrySize);
-    // std::for_each(index.cbegin(), index.cend(), [&map](const std::pair<std::string, std::uint64_t>& entry) {
-    //     int i = 0;
-    //     for(char c : entry.first) { map.push_back(c); i++; }
-    //     while (i < kMaxKeySize + 1) { map.push_back('\0'); i++; }
-    //     writeU64(map, entry.second);
-    // });
-    file.createMap(map);
+    int cursor = 0;
+    file.createMap([&](std::vector<byte>& chunk, const int numEntriesPerChunk) {
+        if(index.empty()) { return 0; }
+
+        auto lborder = std::next(index.cbegin(), cursor);
+        
+        int numEntriesToGet;
+        if (index.size() < cursor + numEntriesPerChunk) { numEntriesToGet = index.size() - cursor; }
+        else { numEntriesToGet = numEntriesPerChunk; }
+        
+        auto rborder = std::next(lborder, numEntriesToGet);
+
+        serializer<std::unordered_map<std::string, off_t>>::serializePartially(index, chunk, lborder, rborder);
+        cursor += numEntriesToGet;
+        return numEntriesToGet;
+    });
 }
 bool database::readMap() { 
-    try { file.readMap([this](fileHandler::entryInfo&& e) {
+    try { file.readMap([this](const std::span<byte>& chunk) {
 
         std::cout << "LAMBDA" << std::endl;
 
-        std::cout << e.key << " : " << e.offset << std::endl;
+        int cursor = 0;
+        size_t bytesParsed;
+        do {
 
-        std::cout << (index.insert_or_assign(std::move(e.key), e.offset).second ? "INSERT" : "ASSIGN") << std::endl;  // later entry wins
+            std::span<byte> actualChunk(chunk.data() + cursor, chunk.size() - cursor);
+
+            std::pair<std::string, off_t> entry;
+            bytesParsed = serializer<std::unordered_map<std::string, off_t>>::deserializePartially(actualChunk, entry);
+            if (bytesParsed != 0) {
+                index.insert(entry);
+                cursor += bytesParsed;
+            }
+        } while(bytesParsed != 0);
+
+        return cursor;
 
     }); }
-    catch (mapError err) { std::cout << "Could not read map: " << err.what() << std::endl; return false; }
+    catch (mapError err) { std::cout << "Could not read map: " << err.what() << std::endl; index.clear(); return false; }
     return true;
 }
 

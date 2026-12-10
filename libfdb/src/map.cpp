@@ -14,8 +14,8 @@
 
 namespace fdb {
 
-void readExactFromMap(int fd, off_t offset, byte* dst, std::size_t n) {
-    std::size_t done = 0;
+void readExactFromMap(int fd, off_t offset, byte* dst, size_t n) {
+    size_t done = 0;
     while (done < n) {
         const ssize_t r = ::pread(fd, dst + done, n - done, offset + static_cast<off_t>(done));
         if (r == -1) {
@@ -28,8 +28,23 @@ void readExactFromMap(int fd, off_t offset, byte* dst, std::size_t n) {
     }
 }
 
+size_t readLessOrEqualFromMap(int fd, off_t offset, byte* dst, size_t n) {
+    size_t done = 0;
+    while (done < n) {
+        const ssize_t r = ::pread(fd, dst + done, n - done, offset + static_cast<off_t>(done));
+        if (r == -1) {
+            const int err = errno;
+            if (err == EINTR) continue;     // interrupted by a signal: just retry
+            throw mapError("map read failed" + std::string(strerror(err)));
+        }
+        if (r == 0) break;
+        done += static_cast<std::size_t>(r);
+    }
+    return done;
+}
 
-std::array<byte, kMapHeaderSize> encodeMapHeader(int fd, unsigned char formatVersion, const std::filesystem::path& path, const std::uint64_t& numEntries) {
+
+std::array<byte, kMapHeaderSize> encodeMapHeader(int fd, unsigned char formatVersion, const std::filesystem::path& path) {
 
     struct ::stat st{};
     if (::fstat(fd, &st) == -1) {
@@ -118,7 +133,11 @@ mapHeader readMapHeader(int mapFd, const struct ::stat& st) {
 
     // std::cout << "crc32: expected " << readU32(crc) << " actual " << crc32(std::span<byte>(buf, kMapHeaderSize - kCrcSize)) << std::endl;
 
-    if (crc32(std::span<byte>(buf, kMapHeaderSize - kCrcSize)) != readU32(crc)) throw mapError("Corrupted map file: bad header crc");
+    if (crc32(std::span<byte>(buf, kMapHeaderSize - kCrcSize)) != readU32(crc)) {
+        free(crc);
+        free(buf);
+        throw mapError("Corrupted map file: bad header crc"); 
+    }
     free(crc);
 
     mapHeader h;

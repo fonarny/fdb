@@ -16,7 +16,7 @@ using byte = unsigned char;
 // The crc covers everything in the entry except the crc itself.
 inline constexpr std::array<byte, 4> kMagic{'F', 'D', 'B', '1'};
 inline constexpr byte        kFormatVersion   = 0;
-inline constexpr std::size_t kHeaderSize      = 7;
+inline constexpr std::size_t kHeaderSize      = 11;
 inline constexpr std::size_t kEntryPrefixSize = 4;  // tombstone(1) + key size(1) + value size(2)
 inline constexpr std::size_t kCrcSize         = 4;
 inline constexpr std::size_t kMaxKeySize      = 254;    // there is extra '\0' in map always

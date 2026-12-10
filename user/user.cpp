@@ -29,24 +29,39 @@ public:
     std::string  name;
 };
 
-//#define WRITE
-//#define MESS
+#define WRITE
+// #define MESSЖ
 #define READ
 int main() {
     // TODO: demonstration of the library's capabilities
-    std::string name("container");
+    std::string name("creators");
 #ifdef WRITE
     {
         unlink(std::string(name + ".fdb").c_str());
         unlink(std::string(name + ".fdbm").c_str());
 
-        fdb::storage<std::string> container = fdb::storage<std::string>::create("container");
+        fdb::storage<std::string> container = fdb::storage<std::string>::create(name); // name = "creators"
+//        fdb::storage<int> container = fdb::storage<int>::open("container");
 
-        container.write("Roman", "Mint");
-        container.write("Vera", "Windows");
-        container.write("Vladimir", "Mint");
-        container.remove("Roman");
-        container.write("Roman", "Arch");
+        std::cout << "CREATED" << std::endl;
+
+        // container.write("C++", "Бьярн страуструп");
+        // std::string s;
+        // container.read("C++", s);
+        // std::cout << s << std::endl;
+
+        container.write("C++", "Bjarne Stroustrup");
+        container.write("C", "Dennis Ritchie");
+        container.write("Rust", "Graydon Hoare");
+
+        container.remove("C");
+        container.write("C++", "abc");
+
+        // container.write("Roman", "Mint");
+        // container.write("Vera", "Windows");
+        // container.write("Vladimir", "Mint");
+        // container.remove("Roman");
+        // container.write("Roman", "Arch");
 
         container.saveMap();
 
@@ -78,12 +93,13 @@ int main() {
 
 #ifdef READ
     {
-        fdb::storage<std::string> container = fdb::storage<std::string>::open("container");
+        fdb::storage<std::string> container = fdb::storage<std::string>::open(name);
 
         std::string value;
-        if (!container.read("Roman", value)) { std::cout << "cannot read" << std::endl; } 
+        if (!container.read("Rust", value)) { std::cout << "cannot read" << std::endl; }         
 
-        std::cout << "Roman currently uses " << value << std::endl;
+
+        std::cout << "Rust was created by " << value << std::endl;
     }
 #endif
     return 0;

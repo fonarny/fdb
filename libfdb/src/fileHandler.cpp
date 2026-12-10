@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <span>
 #include <string>
 
 #include <fcntl.h>
@@ -67,11 +68,18 @@ void validateEntry(std::span<const byte> entry, const entryPrefix& e, off_t offs
 }
 
 std::array<byte, kHeaderSize> encodeHeader(valueTypeId type) {
+
+    size_t cursor = 0;
+
     std::array<byte, kHeaderSize> h{};
-    std::copy(kMagic.begin(), kMagic.end(), h.begin());
-    h[4] = kFormatVersion;
-    h[5] = static_cast<byte>(type);
-    h[6] = 0; // flags, reserved
+    std::copy(kMagic.begin(), kMagic.end(), h.begin()); cursor += kMagic.size();
+    h[cursor] = kFormatVersion; cursor++;
+    h[cursor] = static_cast<byte>(type); cursor++;
+    h[cursor] = 0; cursor++;
+
+    std::vector<byte> crc; crc.reserve(kCrcSize);
+    writeU32(crc, crc32(std::span<byte>(h.data(), kHeaderSize - kCrcSize)));
+    ::memcpy(h.data() + cursor, crc.data(), kCrcSize);
     return h;
 }
 
@@ -226,7 +234,7 @@ fileHandler fileHandler::open(const fs::path& path, valueTypeId expectedType) {
 
 // }
 
-void fileHandler::createMap(std::span<byte> data) {
+void fileHandler::createMap(const getMapChunkCallback& getChunk) {
 
     int mapFd;
     try {
@@ -260,11 +268,34 @@ void fileHandler::createMap(std::span<byte> data) {
 
 
 
-        writeAll(mapFd, encodeMapHeader(fd.get(), kFormatVersion, path, countMapEntries(data.size())), 0); // header
-        writeAll(mapFd, data, kMapHeaderSize); // map
-        std::vector<byte> crc;
-        writeU32(crc, crc32(data));
-        writeAll(mapFd, crc, kMapHeaderSize + data.size()); // checksum
+        writeAll(mapFd, encodeMapHeader(fd.get(), kFormatVersion, path), 0); // header
+
+        std::cout << "wrote map header" << std::endl;
+
+        const int numEntriesPerChunk = 1;
+        int entriesRead;
+        off_t cursor = kMapHeaderSize;
+        rhash ctx = rhash_init(RHASH_CRC32);
+        do {
+            std::vector<byte> chunk;
+            entriesRead = getChunk(chunk, numEntriesPerChunk);
+            std::cout << "read " << entriesRead << " entries" << std::endl;
+            writeAll(mapFd, chunk, cursor);
+            cursor += chunk.size();
+            rhash_update(ctx, chunk.data(), chunk.size());
+        } while(entriesRead == numEntriesPerChunk);
+        std::array<byte, kCrcSize> crc;
+        rhash_final(ctx, crc.data());
+        rhash_free(ctx);
+        writeAll(mapFd, crc, cursor);
+
+        std::cout << "wrote map" << std::endl;
+
+//        writeAll(mapFd, data, kMapHeaderSize); // map
+
+//        std::vector<byte> crc;
+        //writeU32(crc, crc32(data));
+        //writeAll(mapFd, crc, kMapHeaderSize + data.size()); // checksum
     }
     catch(mapError err) {
         if (::close(mapFd) == -1) { std::cout << "CRYING REALLY BAD" << std::endl; }
@@ -281,11 +312,22 @@ header fileHandler::readHeader() {
     if (static_cast<std::size_t>(fileSize) < kHeaderSize)
         throw formatError("file is too small to contain a header");
 
+//    std::array<byte, kHeaderSize - kCrcSize> h{};
     std::array<byte, kHeaderSize> h{};
     readExact(0, h.data(), h.size());
 
     if (!std::equal(kMagic.begin(), kMagic.end(), h.begin()))
         throw formatError("bad magic bytes: not an FDB file");
+
+    std::array<byte, kCrcSize> expectedCrc{};
+    readExact(kHeaderSize - kCrcSize, expectedCrc.data(), expectedCrc.size());
+
+    std::vector<byte> actualCrc; actualCrc.reserve(kCrcSize);
+    writeU32(actualCrc, crc32(std::span<byte>(h.data(), kHeaderSize - kCrcSize)));
+
+    std::cout << "crc32: expected " << readU32(expectedCrc.data()) << " actual " << readU32(actualCrc.data()) << std::endl;
+
+    if (::memcmp(actualCrc.data(), expectedCrc.data(), kCrcSize) != 0) throw corruptionError("corrupted header", 0);
 
 //    formatVersion = h[4];
 
@@ -386,7 +428,7 @@ void fileHandler::scan(const scanCallback& onEntry) {
     // drop the incomplete last entry so that later appends stay valid
     if (offset < fileSize) truncateTo(offset);
 }
-void fileHandler::readMap(const scanCallback &onMapEntry) {
+void fileHandler::readMap(const mapParsingCallback &parseMapChunk) {
 
     int mapFd;
     struct stat mapst{};
@@ -426,36 +468,66 @@ void fileHandler::readMap(const scanCallback &onMapEntry) {
     }
     catch(mapError err) { if (::close(mapFd) == -1) { std::cout << "CRYING REALLY BAD" << std::endl; } throw err; }
 
-    byte* map;
+    const size_t chunkSize = 4096;
+    std::array<byte, chunkSize> chunk;
 
     try {
     //    size_t mapBodyVolume = h.numEntries * (kMaxKeySize + 1 + kOffsetSize) + kCrcSize;
         // size_t mapBodyVolume = mapst.st_size - kMapHeaderSize - kCrcSize;
         size_t mapBodyVolume = mapst.st_size - kMapHeaderSize;
-        map = static_cast<byte*>(malloc(mapBodyVolume));
-        byte* crc = map + mapBodyVolume - kCrcSize;
-        readExactFromMap(mapFd, kMapHeaderSize, map, mapBodyVolume);
+        //map = static_cast<byte*>(malloc(mapBodyVolume));
 
-        std::cout << "crc32: expected " << readU32(crc) << " actual " << crc32(std::span<byte>(map, mapBodyVolume - kCrcSize)) << std::endl;
+//        readExactFromMap(mapFd, kMapHeaderSize, map.data(), mapBodyVolume);
 
-        if (crc32(std::span<byte>(map, mapBodyVolume - kCrcSize)) != readU32(crc)) throw mapError("Corrupted map file: bad body crc");
+//        std::cout << "crc32: expected " << readU32(crc) << " actual " << crc32(std::span<byte>(map, mapBodyVolume - kCrcSize)) << std::endl;
 
-        int cursor = 0;
-        while( cursor < mapBodyVolume - kCrcSize) {
-//            std::cout << "cursor = " << cursor << std::endl;
-            entryInfo e;
-            e.key = readString(map + cursor); cursor += (e.key.size() + 1);
-            e.offset = static_cast<off_t>(readU64(map + cursor)); cursor += kOffsetSize;
-            onMapEntry(std::move(e));
-//            std::cout << "iteration finished" << std::endl;
+//        if (crc32(std::span<byte>(map, mapBodyVolume - kCrcSize)) != readU32(crc)) throw mapError("Corrupted map file: bad body crc");
+
+        rhash ctx = rhash_init(RHASH_CRC32);
+
+        off_t cursor = kMapHeaderSize;
+        size_t bytesParsed;
+        do {
+            int bytesLeft = (mapst.st_size - kCrcSize) - cursor;
+            size_t bytesToRead = bytesLeft < chunkSize ? bytesLeft : chunkSize;
+
+            readExactFromMap(mapFd, cursor, chunk.data(), bytesToRead);
+
+            bytesParsed = parseMapChunk(std::span<byte>(chunk.data(), bytesToRead));
+
+            rhash_update(ctx, chunk.data(), bytesParsed);
+
+            cursor += bytesParsed;
+
+        } while(bytesParsed != 0);
+
+        byte* actualCrc = static_cast<byte*>(malloc(kCrcSize));
+        rhash_final(ctx, actualCrc);
+        rhash_free(ctx);
+
+        byte* expectedCrc = static_cast<byte*>(malloc(kCrcSize));
+
+        try { readExactFromMap(mapFd, cursor, expectedCrc, kCrcSize); }
+        catch (mapError err) { 
+            free(actualCrc);
+            free(expectedCrc);
+            if (::close(mapFd) == -1) { std::cout << "CRYING REALLY BAD" << std::endl; } throw err;
         }
+
+        std::cout << "crc32: expected " << readU32(expectedCrc) << " actual " << readU32(actualCrc) << std::endl;
+
+        if (::memcmp(expectedCrc, actualCrc, kCrcSize)) throw mapError("Corrupted map file: bad body crc");
+
+        free(actualCrc);
+        free(expectedCrc);
+
+//        std::cout << "MAP READ SUCCESSFULLY" << std::endl;
+
     }
     catch(mapError err) {
         if (::close(mapFd) == -1) { std::cout << "CRYING REALLY BAD" << std::endl; } throw err;
-        free(map);
     }
 
-    free(map);
     if (::close(mapFd) == -1) { std::cout << "CRYING REALLY BAD" << std::endl; }
 
 }
