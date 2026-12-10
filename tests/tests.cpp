@@ -423,7 +423,7 @@ TEST_F(FdbTest, FileHandlerOpenRejectsBadMagic) {
 TEST_F(FdbTest, FileHandlerOpenRejectsUnsupportedVersion) {
     { auto h = fdb::fileHandler::create(file(), fdb::valueTypeId::bytes); }
     setByte(file(), 4, 99);
-    EXPECT_THROW(fdb::fileHandler::open(file(), fdb::valueTypeId::bytes), fdb::formatError);
+    EXPECT_THROW(fdb::fileHandler::open(file(), fdb::valueTypeId::bytes), fdb::corruptionError);
 }
 
 TEST_F(FdbTest, FileHandlerOpenRejectsTypeMismatch) {

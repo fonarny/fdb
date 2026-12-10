@@ -272,14 +272,19 @@ void fileHandler::createMap(const getMapChunkCallback& getChunk) {
 
         std::cout << "wrote map header" << std::endl;
 
-        const int numEntriesPerChunk = 1;
+        const int numEntriesPerChunk = 256;
         int entriesRead;
         off_t cursor = kMapHeaderSize;
         rhash ctx = rhash_init(RHASH_CRC32);
+
+        int numRead = 0;
+
         do {
             std::vector<byte> chunk;
-            entriesRead = getChunk(chunk, numEntriesPerChunk);
-            std::cout << "read " << entriesRead << " entries" << std::endl;
+            entriesRead = getChunk(chunk, numEntriesPerChunk); numRead += entriesRead;
+            // std::cout << "read " << entriesRead << " entries" << std::endl;
+            // std::cout << "cursor =  " << cursor << std::endl;
+            // std::cout << "summary: " << numRead << " entries" << std::endl;
             writeAll(mapFd, chunk, cursor);
             cursor += chunk.size();
             rhash_update(ctx, chunk.data(), chunk.size());
@@ -584,11 +589,11 @@ void fileHandler::readValue(off_t offset, std::vector<byte>& out) {
 std::unordered_map<std::string, off_t>
 fileHandler::compact(const std::unordered_map<std::string, off_t>& live) {
     // keep the original relative order of the entries
-    std::vector<std::pair<off_t, const std::string*>> order;
-    order.reserve(live.size());
-    for (const auto& [key, offset] : live) order.emplace_back(offset, &key);
-    std::sort(order.begin(), order.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
+    // std::vector<std::pair<off_t, const std::string*>> order;
+    // order.reserve(live.size());
+    // for (const auto& [key, offset] : live) order.emplace_back(offset, &key);
+    // std::sort(order.begin(), order.end(),
+    //           [](const auto& a, const auto& b) { return a.first < b.first; });
 
     // the temporary file must be on the same filesystem as the original, or rename() fails
     std::string tmpName = path.string() + ".XXXXXX";
@@ -617,11 +622,11 @@ fileHandler::compact(const std::unordered_map<std::string, off_t>& live) {
         writeAll(tmp.get(), encodeHeader(typeId), 0);
 
         std::vector<byte> value;
-        for (const auto& [offset, key] : order) {
+        for (const auto& [key, offset] : live) {
             readValue(offset, value);       // also verifies the checksum
-            const std::vector<byte> entry = encodeEntry(false, *key, value);
+            const std::vector<byte> entry = encodeEntry(false, key, value);
             writeAll(tmp.get(), entry, newSize);
-            newOffsets.emplace(*key, newSize);
+            newOffsets.emplace(key, newSize);
             newSize += static_cast<off_t>(entry.size());
         }
 

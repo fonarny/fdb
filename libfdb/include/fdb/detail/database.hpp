@@ -52,7 +52,7 @@ private:
 
     fileHandler file;
     std::unordered_map<std::string, off_t> index;  // key -> entry offset
-    bool finalInstance = false;
+//    bool finalInstance = false;
 };
 
 } // namespace fdb

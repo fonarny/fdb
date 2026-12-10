@@ -1,6 +1,7 @@
 #include "fdb/detail/errors.hpp"
 #include "fdb/detail/format.hpp"
 #include "fdb/detail/serializer.hpp">
+#include <sys/types.h>
 #include <iterator>
 #include <string>
 #include <unordered_map>
@@ -46,10 +47,10 @@ void database::write(const std::string& key, std::span<const byte> value) {
 
 bool database::read(const std::string& key, std::vector<byte>& out) {
 
-    if (index.empty()) { std::cout << "EMPTY INDEX" << std::endl; }
-    for(std::unordered_map<std::string, off_t>::iterator i = index.begin(); i != index.end(); i++) {
-        std::cout << i->first << " : " << i->second << std::endl;
-    }
+    // if (index.empty()) { std::cout << "EMPTY INDEX" << std::endl; }
+    // for(std::unordered_map<std::string, off_t>::iterator i = index.begin(); i != index.end(); i++) {
+    //     std::cout << i->first << " : " << i->second << std::endl;
+    // }
 
 
     const auto it = index.find(key);
@@ -71,27 +72,29 @@ void database::shrink() {
     index = file.compact(index);
 }
 void database::saveMap() {
-    int cursor = 0;
+    int totalRead = 0;
+    std::unordered_map<std::string, off_t>::iterator cursor = index.begin();
     file.createMap([&](std::vector<byte>& chunk, const int numEntriesPerChunk) {
         if(index.empty()) { return 0; }
 
-        auto lborder = std::next(index.cbegin(), cursor);
+//        auto lborder = std::next(index.cbegin(), cursor);
         
         int numEntriesToGet;
-        if (index.size() < cursor + numEntriesPerChunk) { numEntriesToGet = index.size() - cursor; }
+        if (index.size() < totalRead + numEntriesPerChunk) { numEntriesToGet = index.size() - totalRead; }
         else { numEntriesToGet = numEntriesPerChunk; }
         
-        auto rborder = std::next(lborder, numEntriesToGet);
+        auto rborder = std::next(cursor, numEntriesToGet);
 
-        serializer<std::unordered_map<std::string, off_t>>::serializePartially(index, chunk, lborder, rborder);
-        cursor += numEntriesToGet;
+        serializer<std::unordered_map<std::string, off_t>>::serializePartially(index, chunk, cursor, rborder);
+        totalRead += numEntriesToGet;
+        cursor = rborder;
         return numEntriesToGet;
     });
 }
 bool database::readMap() { 
     try { file.readMap([this](const std::span<byte>& chunk) {
 
-        std::cout << "LAMBDA" << std::endl;
+//        std::cout << "LAMBDA" << std::endl;
 
         int cursor = 0;
         size_t bytesParsed;

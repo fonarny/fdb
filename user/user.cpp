@@ -30,13 +30,15 @@ public:
 };
 
 #define WRITE
-// #define MESSЖ
+// #define MESS
 #define READ
 int main() {
     // TODO: demonstration of the library's capabilities
     std::string name("creators");
 #ifdef WRITE
     {
+        std::cout << "WRITE+" << std::endl;
+
         unlink(std::string(name + ".fdb").c_str());
         unlink(std::string(name + ".fdbm").c_str());
 
@@ -45,27 +47,24 @@ int main() {
 
         std::cout << "CREATED" << std::endl;
 
-        // container.write("C++", "Бьярн страуструп");
-        // std::string s;
-        // container.read("C++", s);
-        // std::cout << s << std::endl;
+        for(int i = 0; i < 10000000; i++) {
+            container.write("key" + std::to_string(i), "value" + std::to_string(i));
+        }
 
-        container.write("C++", "Bjarne Stroustrup");
-        container.write("C", "Dennis Ritchie");
-        container.write("Rust", "Graydon Hoare");
+        // container.write("C++", "Bjarne Stroustrup");
+        // container.write("C", "Dennis Ritchie");
+        // container.write("Rust", "Graydon Hoare");
 
-        container.remove("C");
-        container.write("C++", "abc");
+        // container.remove("C");
+        // container.write("C++", "abc");
 
-        // container.write("Roman", "Mint");
-        // container.write("Vera", "Windows");
-        // container.write("Vladimir", "Mint");
-        // container.remove("Roman");
-        // container.write("Roman", "Arch");
+//        container.shrink();
+
 
         container.saveMap();
 
-//        container.write("Chicka", "Meow");
+        std::cout << "WRITE-" << std::endl;
+
     }
 #endif
 
@@ -93,13 +92,26 @@ int main() {
 
 #ifdef READ
     {
+        std::cout << "READ+" << std::endl;
         fdb::storage<std::string> container = fdb::storage<std::string>::open(name);
 
+        //fdb::storage<int> container = fdb::storage<int>::open(name);
+
+        for(int i = 0; i < 10000000; i++) {
+            std::string val;
+            std::string key = std::string("key" + std::to_string(i));
+            if (!container.read(key, val)) std::cout << "cannot read" << std::endl;
+//            std::cout << key << " : " << val << std::endl;
+        }
+
+
         std::string value;
-        if (!container.read("Rust", value)) { std::cout << "cannot read" << std::endl; }         
+
+        std::cout << "READ-" << std::endl;
+//        if (!container.read("Rust", value)) { std::cout << "cannot read" << std::endl; }         
 
 
-        std::cout << "Rust was created by " << value << std::endl;
+  //      std::cout << "Rust was created by " << value << std::endl;
     }
 #endif
     return 0;
